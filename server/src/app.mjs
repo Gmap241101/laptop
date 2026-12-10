@@ -234,6 +234,7 @@ export const createRequestHandler = ({
   g6c050HeldReservationApi = null,
   g6d051SandboxOneShot = null,
   g6d051ReadOnlyDiagnostic = null,
+  mailP111Operations = null,
   mailQueueOperations = { async list() { throw Object.assign(new Error('mail_queue_unavailable'),{status:503,code:'mail_queue_unavailable'}); }, async cancel() { throw Object.assign(new Error('mail_queue_unavailable'),{status:503,code:'mail_queue_unavailable'}); }, async retry() { throw Object.assign(new Error('mail_queue_unavailable'),{status:503,code:'mail_queue_unavailable'}); } },
   mailRuntimeControl = {async status(){throw Object.assign(new Error('mail_control_unavailable'),{status:503,code:'mail_control_unavailable'});},
     async change(){throw Object.assign(new Error('mail_control_unavailable'),{status:503,code:'mail_control_unavailable'});}},
@@ -2493,7 +2494,7 @@ export const createRequestHandler = ({
         const isPaged=url.searchParams.has('page');
         const parsedPage=Number(url.searchParams.get('page'));
         const parsedSize=Number(url.searchParams.get('pageSize'));
-        const data=isPaged ? await mailQueueOperations.listPaged({
+        const data=isPaged && url.searchParams.get('historyVersion')==='2' ? await mailQueueOperations.listPagedV2({page:parsedPage,pageSize:parsedSize,status:url.searchParams.get('status')||'all',search:url.searchParams.get('search')||'',event:url.searchParams.get('event')||'',error:url.searchParams.get('error')||'',from:url.searchParams.get('from')||'',to:url.searchParams.get('to')||''}) : isPaged ? await mailQueueOperations.listPaged({
           page:parsedPage,pageSize:parsedSize,status:url.searchParams.get('status')||'all',
           search:url.searchParams.get('search')||'',
         }) : await mailQueueOperations.list();
@@ -2514,6 +2515,35 @@ export const createRequestHandler = ({
       }catch(e){writeJson(response,e.status||503,{...basePayload,authenticated:true,error:e.code||'mail_queue_cancel_failed'},headers);}
       return;
     }
+    // P1-11: production owner-only management; no direct provider requests.
+    const mailP111Match=url.pathname.match(/^\/api\/admin\/mail-operations(?:\/([0-9]+)\/(detail|action|body|confirmation)|\/(policy|release))$/);
+    if(mailP111Match) {
+      const authority=await authenticateAdminAuthority(request,response,headers,requestId);
+      if(!authority)return;
+      if(authority.adminAuth?.admin?.adminRole!=='owner') {
+        writeJson(response,403,{...basePayload,authenticated:true,error:'admin_owner_required'},headers);return;
+      }
+      try{
+        if(!mailP111Operations)throw Object.assign(new Error('mail_operations_unavailable'),{status:503,code:'mail_operations_unavailable'});
+        const [,id,op,policy]=mailP111Match;
+        const actor=authority.auth.userId;
+        let data;
+        if(request.method==='GET'&&op==='detail') data=await mailP111Operations.detail({id});
+        else if(request.method==='POST'&&op==='body') data=await mailP111Operations.body({id,authority});
+        else if(request.method==='POST'&&op==='confirmation'){const input=await readJsonBody(request);data=await mailP111Operations.confirmDelivery({id,actor,status:input.status,reason:input.reason});}
+        else if(request.method==='POST'&&op==='action') {
+          const input=await readJsonBody(request);
+          data=await mailP111Operations.act({id,actor,requestKey:input.requestKey,reason:input.reason??null,expectedState:input.expectedState});
+        }else if(request.method==='GET'&&policy==='policy')data=await mailP111Operations.policy();
+        else if(request.method==='PATCH'&&policy==='policy'){
+          const input=await readJsonBody(request);
+          data=await mailP111Operations.setPolicy({actor,limit:input.limit});
+        }else if(request.method==='POST'&&policy==='release') data=await mailP111Operations.release({actor});
+        else throw Object.assign(new Error('method_not_allowed'),{status:405,code:'method_not_allowed'});
+        writeJson(response,200,{...basePayload,authenticated:true,authorized:true,mailOperations:data},headers);
+      }catch(e){writeJson(response,e.status||503,{...basePayload,authenticated:true,error:e.status?(e.code||'mail_operation_failed'):'mail_operation_failed'},headers);}
+      return;
+    }
     const mailQueueRetryMatch=request.method==='POST' ? url.pathname.match(/^\/api\/admin\/mail-queue\/([0-9]+)\/retry$/) : null;
     if(mailQueueRetryMatch) {
       const authority=await authenticateAdminAuthority(request,response,headers,requestId);
@@ -2521,7 +2551,7 @@ export const createRequestHandler = ({
       if(authority.adminAuth?.admin?.adminRole!=='owner') {
         writeJson(response,403,{...basePayload,authenticated:true,error:'admin_owner_required'},headers);return;
       }
-      try {const result=await mailQueueOperations.retry({id:mailQueueRetryMatch[1],actorClerkUserId:authority.auth.userId});
+      try {if(mailP111Operations)throw Object.assign(new Error('mail_use_current_operation'),{status:409,code:'mail_use_current_operation'});const result=await mailQueueOperations.retry({id:mailQueueRetryMatch[1],actorClerkUserId:authority.auth.userId});
         writeJson(response,200,{...basePayload,authenticated:true,authorized:true,mailQueueRetry:result},headers);
       }catch(e){writeJson(response,e.status||503,{...basePayload,authenticated:true,error:e.code||'mail_queue_retry_failed'},headers);}
       return;

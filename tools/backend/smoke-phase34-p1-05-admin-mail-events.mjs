@@ -53,7 +53,7 @@ ok(inserts.every(i=>i[3]==='관리자 가입 신청자'),'template rendered safe
 recipients=[];
 eq((await enqueueAdminPendingMail({...p,eventId:'signup:another123'})).reason,'no_eligible_admin','no recipient tolerated');
 recipients=Array.from({length:101},(_,i)=>({auth_email:`a${i}@example.com`}));
-await assert.rejects(()=>enqueueAdminPendingMail({...p,eventId:'signup:next1234'}),/mail_admin_recipient_limit_exceeded/);count++;
+eq((await enqueueAdminPendingMail({...p,eventId:'signup:next1234'})).reason,'mail_admin_recipient_limit_exceeded','recipient cap fails closed without rolling back business');
 const eligQueries=[];
 await listEligibleAdminMailRecipients({async query(sql){eligQueries.push(sql);return {rows:[]}}});
 ok(eligQueries[0].includes("status='active'"),'exclude inactive/retired');
@@ -67,7 +67,7 @@ const keepKey=key('owner@example.com','signup:otheruid');
 const ownKey=key('owner@example.com','signup:correctuid');
 let deletedKeys=[];const cancelled=await cancelQueuedAdminSignupMail({client:{async query(sql,args){
   if(sql.includes('SELECT dedupe_key'))return {rows:[{dedupe_key:ownKey,recipient_email:'owner@example.com'},{dedupe_key:keepKey,recipient_email:'owner@example.com'},{dedupe_key:'X'.repeat(64),recipient_email:'bad'}]};
-  if(sql.includes('DELETE FROM app_mail_outbox')){deletedKeys=args[0];return {rowCount:1,rows:[]}};
+  if(sql.includes('UPDATE app_mail_outbox')){deletedKeys=args[0];return {rowCount:1,rows:[]}};
   return {rows:[]};}},firebaseUid:'correctuid'});
 eq(cancelled,1,'compensation removes matched pending mail');
 eq(deletedKeys,[ownKey],'preserves unrelated event');
@@ -94,8 +94,8 @@ eq(rp.stored.length,2,'two administrators get notifications');
 ok(rp.stored.every(x=>x[1]==='admin_rental_pending'),'correct admin rental type');
 ok(rp.operations.indexOf('COMMIT')>rp.operations.findIndex(x=>x.startsWith('INSERT INTO app_mail_outbox')),'mail queued before business commit');
 const fp=rentalPool(true);
-await assert.rejects(()=>createRentalRequestWriteRepository(fp).createAuthoritative(requestInput),/mail_outbox_test_error/);count++;
-ok(fp.operations.includes('ROLLBACK')&&!fp.operations.includes('COMMIT'),'mail failures rollback rental transaction');
+ok((await createRentalRequestWriteRepository(fp).createAuthoritative(requestInput)).reused===false,'rental survives mail-only failure');
+ok(fp.operations.some(x=>x.startsWith('INSERT INTO app_mail_p111_enqueue_errors'))&&fp.operations.includes('COMMIT'),'mail errors recorded before rental commit');
 
 // The signup repository must use the same PostgreSQL transaction. Test both
 // pending approval and auto-approved variants without creating real Clerk users.
@@ -119,19 +119,19 @@ eq(sap.stored.length,0,'auto approval does not request admin review');
 const sad=signupPool('pending');await createAccountLifecycleRepository(sad).createSignupAccount({...signupInput,signupOrigin:'admin'});
 eq(sad.stored.length,0,'admin-created account no review notification');
 const sf=signupPool('pending',true);
-await assert.rejects(()=>createAccountLifecycleRepository(sf).createSignupAccount(signupInput),/mail_outbox_test_error/);count++;
-ok(sf.operations.includes('ROLLBACK')&&!sf.operations.includes('COMMIT'),'signup mail failure rolls back entire transaction');
+ok((await createAccountLifecycleRepository(sf).createSignupAccount(signupInput)).status==='pending','signup survives mail-only failure');
+ok(sf.operations.some(x=>x.startsWith('INSERT INTO app_mail_p111_enqueue_errors'))&&sf.operations.includes('COMMIT'),'signup mail failure recorded before commit');
 // Real compensation repository path: Clerk provisioning failure must not
 // leave a false pending administrator approval mail in the shared outbox.
 const rollbackOps=[]; const pendingDedupe=key('owner@example.com','signup:clerk-user-00001');
 const rollbackClient={async query(sql,args=[]){rollbackOps.push({sql,args});
   if(sql.includes('SELECT firebase_uid, app_user_id, lifecycle_authority_mode, email')) return {rows:[{firebase_uid:'clerk-user-00001',app_user_id:null,lifecycle_authority_mode:'postgresql-authoritative',email:'person@example.com'}],rowCount:1};
   if(sql.includes('SELECT dedupe_key, recipient_email')) return {rows:[{dedupe_key:pendingDedupe,recipient_email:'owner@example.com'}],rowCount:1};
-  if(sql.includes('DELETE FROM app_mail_outbox'))return {rowCount:1,rows:[]};
+  if(sql.includes('UPDATE app_mail_outbox'))return {rowCount:1,rows:[]};
   return {rows:[],rowCount:1};},release(){}};
 const rolled=await createAccountLifecycleRepository({async connect(){return rollbackClient},async query(){return {rows:[]}}}).rollbackUnlinkedSignup({firebaseUid:'clerk-user-00001'});
 ok(rolled,'account cleanup succeeds');
-ok(rollbackOps.some(op=>op.sql.includes('DELETE FROM app_mail_outbox')&&op.args[0]?.includes?.(pendingDedupe)),'queued admin notification removed during compensation');
+ok(rollbackOps.some(op=>op.sql.includes('UPDATE app_mail_outbox')&&op.args[0]?.includes?.(pendingDedupe)),'queued admin notification removed during compensation');
 ok(rollbackOps.some(op=>op.sql==='COMMIT'),'compensating transaction committed');
 for(const file of ['server/src/app.mjs','server/src/index.mjs']){
  const source=readFileSync(file,'utf8');ok(!source.includes('createP103Dispatcher('),'no live sender '+file);ok(!source.includes('createP103WebDynoLoop('),'no cron/sender '+file);}

@@ -332,7 +332,7 @@ export const createAccountLifecycleRepository = (pool) => {
         await cancelQueuedAdminSignupMail({client,firebaseUid:uid});
         for(const [key,id] of [['signup_submitted',`signup:${uid}`],['signup_approved',`signup-auto-approved:${uid}`]]) {
           const dedupe=createHash('sha256').update(`${key}\0${id}\0${email}`,'utf8').digest('hex');
-          await client.query(`DELETE FROM app_mail_outbox WHERE dedupe_key=$1 AND state='queued'`,[dedupe]);
+          await client.query(`UPDATE app_mail_outbox SET state='cancelled',last_error_code='mail_signup_compensated',updated_at=NOW() WHERE dedupe_key=$1 AND state='queued'`,[dedupe]);
         }
         return deleted.rowCount > 0;
       });

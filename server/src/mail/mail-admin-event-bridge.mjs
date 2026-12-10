@@ -30,12 +30,32 @@ export async function enqueueAdminPendingMail({ client, eventKey, eventId, value
   }
   if (typeof client?.query !== 'function') throw new TypeError('mail_client_required');
   if (typeof eventId !== 'string' || eventId.length < 8 || eventId.length > 256) throw new TypeError('mail_event_id_invalid');
-  // Fail closed on missing settings. OFF must cause zero registry reads/inserts.
-  const policy = await client.query("SELECT payload FROM app_system_configuration WHERE config_key='mail-notification-settings'");
-  if (policy.rows[0]?.payload?.events?.[eventKey]?.enabled !== true) {
-    return Object.freeze({queued:0,duplicates:0,recipients:0,reason:'disabled'});
+  // Isolate the notification-only policy/recipient lookup from the business mutation.
+  // If even the safe diagnostic cannot be persisted, propagate the error rather
+  // than silently committing an untraceable notification omission.
+  let recipients, stage='mail_admin_policy_read_failed';
+  await client.query('SAVEPOINT p111_admin_mail_lookup');
+  try {
+    const policy = await client.query("SELECT payload FROM app_system_configuration WHERE config_key='mail-notification-settings'");
+    if (policy.rows[0]?.payload?.events?.[eventKey]?.enabled !== true) {
+      await client.query('RELEASE SAVEPOINT p111_admin_mail_lookup');
+      return Object.freeze({queued:0,duplicates:0,recipients:0,reason:'disabled'});
+    }
+    stage='mail_admin_recipient_read_failed';
+    recipients = await listEligibleAdminMailRecipients(client);
+    await client.query('RELEASE SAVEPOINT p111_admin_mail_lookup');
+  } catch (error) {
+    await client.query('ROLLBACK TO SAVEPOINT p111_admin_mail_lookup');
+    await client.query('RELEASE SAVEPOINT p111_admin_mail_lookup');
+    const code = error?.message === 'mail_admin_recipient_limit_exceeded'
+      ? 'mail_admin_recipient_limit_exceeded' : stage;
+    const ref = eventKey === 'admin_rental_pending' && eventId.startsWith('request:')
+      ? eventId.slice(8) : eventKey === 'admin_signup_pending' && eventId.startsWith('signup:')
+        ? 'member:' + eventId.slice(7) : null;
+    await client.query('INSERT INTO app_mail_p111_enqueue_errors(event_key,business_ref,safe_code) VALUES($1,$2,$3)',
+      [eventKey,ref,code]);
+    return Object.freeze({queued:0,duplicates:0,recipients:0,reason:code});
   }
-  const recipients = await listEligibleAdminMailRecipients(client);
   let queued=0, duplicates=0;
   for (const recipientEmail of recipients) {
     const result = await outbox.enqueueInTransaction({client,eventKey,eventId,recipientEmail,values});
@@ -69,7 +89,7 @@ export async function cancelQueuedAdminSignupMail({client,firebaseUid}) {
     return String(row.dedupe_key).trim() === expected;
   }).map(row => String(row.dedupe_key).trim());
   if (!keys.length) return 0;
-  const removed=await client.query(`DELETE FROM app_mail_outbox
+  const removed=await client.query(`UPDATE app_mail_outbox SET state='cancelled',last_error_code='mail_signup_compensated',updated_at=NOW()
     WHERE event_key='admin_signup_pending' AND state='queued' AND dedupe_key = ANY($1::char(64)[])`,[keys]);
   return removed.rowCount || 0;
 }

@@ -673,7 +673,7 @@ export const createMemberAuthorityRepository = (pool) => {
 
         await enqueueUserMail({ client,eventKey:'signup_approved',eventId:`member-approved:${mutationId}`,
           recipientEmail:targetRow.email,values:memberMailValues('signup_approved',targetRow,{
-            signupReviewedAt:new Date().toISOString()})});
+            _memberId:targetRow.firebase_uid, signupReviewedAt:new Date().toISOString()})});
         return Object.freeze({ mutationId, sourceHash, profile: Object.freeze(nextProfile), transferCounts: Object.freeze(transferCounts), previousAccountUids: Object.freeze(previousUids) });
       });
     },
@@ -778,7 +778,7 @@ export const createMemberAuthorityRepository = (pool) => {
         if(mailKey) await enqueueUserMail({client,eventKey:mailKey,eventId:`member-status:${mutationId}`,
           recipientEmail:nextProfile?.email || beforeProfile?.email,
           values:memberMailValues(mailKey,nextProfile,{
-            signupReviewedAt:new Date().toISOString(), restrictedAt: mailKey==='account_restricted'?new Date().toISOString():'',
+            _memberId:firebaseUid, signupReviewedAt:new Date().toISOString(), restrictedAt: mailKey==='account_restricted'?new Date().toISOString():'',
             unrestrictedAt:mailKey==='account_unrestricted'?new Date().toISOString():''})});
         return { mutationId, sourceHash };
       });

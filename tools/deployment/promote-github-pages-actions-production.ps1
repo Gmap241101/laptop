@@ -1,14 +1,13 @@
 ﻿param(
-    [string]$SourceBranch = "",
+    [Parameter(Mandatory = $true)][string]$SourceSha = "",
     [string]$ClerkPublishableKey = "",
     [switch]$Yes,
-    [switch]$SkipWorkflowWatch,
     [switch]$AllowCreateBackupFromCurrentProduction,
     [ValidateSet("rolling", "rolling_and_dated")][string]$BackupMode = "rolling"
 )
 
 $ErrorActionPreference = "Stop"
-$ScriptVersion = "2026.10.26-v4-github-pages-actions-production-rolling-plus-optional-dated-backup"
+$ScriptVersion = "2026.11.02-v5-DIRECT_PRODUCTION_PROMOTER_V1"
 $ProductionBranch = "gh-pages"
 $ExpectedDomain = "notebook.recruit.kro.kr"
 $WorkflowFile = "pages-production.yml"
@@ -78,26 +77,22 @@ Write-Section "[1/8] Git/GitHub CLI 사전 점검"
 Invoke-Native "git" @("rev-parse", "--is-inside-work-tree") -Capture | Out-Null
 Invoke-Native "gh" @("auth", "status") | Out-Null
 $repo = (Invoke-Native "gh" @("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner") -Capture | Out-String).Trim()
-if (-not $repo) { throw "GitHub repository를 확인하지 못했습니다." }
+if ($repo -cne 'Gmap241101/laptop') { throw "허용되지 않은 GitHub 저장소입니다: $repo" }
 Write-Host "[+] Repository: $repo"
 Invoke-Native "git" @("fetch", "origin", "--prune") | Out-Null
 
-Write-Section "[2/8] Staging source / 운영 / 백업 SHA 확인"
-if (-not $SourceBranch) {
-    foreach ($candidate in @("gh-pages-3", "gh-pages3")) {
-        if (Get-RemoteSha $candidate -AllowMissing) {
-            $SourceBranch = $candidate
-            break
-        }
-    }
-}
-if (-not $SourceBranch) { throw "gh-pages-3 또는 gh-pages3 Staging source 브랜치를 찾지 못했습니다." }
-
-$sourceSha = Get-RemoteSha $SourceBranch
+Write-Section "[2/8] 로컬 검증 커밋 / 운영 / 백업 SHA 확인"
+if ($SourceSha -notmatch '^[0-9a-f]{40}$') { throw "로컬 소스 SHA 형식 오류" }
+$sourceSha = (Invoke-Native "git" @("rev-parse", "HEAD") -Capture | Out-String).Trim()
+if ($sourceSha -cne $SourceSha) { throw "현재 HEAD가 승인된 소스 SHA와 다릅니다." }
+Invoke-Native "git" @("cat-file", "-e", "$sourceSha^{commit}") | Out-Null
 $productionSha = Get-RemoteSha $ProductionBranch
 if ($sourceSha -eq $productionSha) {
-    throw "origin/$ProductionBranch 가 이미 Staging 승격 커밋입니다. 재실행하면 배포 이전 백업이 사라질 수 있으므로 중단합니다. Pages 상태와 Production API 상태를 각각 확인하십시오."
+    throw "origin/$ProductionBranch는 이미 대상 SHA입니다. 중복 실행 및 백업 덮어쓰기 방지"
 }
+Invoke-Native "git" @("fetch", "origin", "--prune") | Out-Null
+& git merge-base --is-ancestor $productionSha $sourceSha
+if ($LASTEXITCODE -ne 0) { throw "Production 기존 커밋이 새 커밋의 조상이 아닙니다. 비정상 이력/강제 푸시 방지" }
 # The rolling backup is mandatory regardless of the operator Y/N choice.
 $rollingBackupSha = Get-RemoteSha $RollingBackupBranch -AllowMissing
 $withDatedBackup = ($BackupMode -eq "rolling_and_dated")
@@ -106,7 +101,7 @@ if ($withDatedBackup) {
     $datedBackupSha = Get-RemoteSha $DatedBackupBranch -AllowMissing
     if ($datedBackupSha) { throw "Dated backup branch already exists. Refusing overwrite." }
 }
-Write-Host "Source SHA     : $SourceBranch ($($sourceSha.Substring(0,12)))"
+Write-Host "Local SHA      : $($sourceSha.Substring(0,12))"
 Write-Host "Production SHA : $ProductionBranch ($($productionSha.Substring(0,12)))"
 if ($rollingBackupSha) {
     Write-Host "Rolling backup : $RollingBackupBranch ($($rollingBackupSha.Substring(0,12)) -> $($productionSha.Substring(0,12)))"
@@ -122,11 +117,11 @@ if (-not $AllowCreateBackupFromCurrentProduction) {
     throw "운영 백업 생성 또는 갱신에는 -AllowCreateBackupFromCurrentProduction 명시적 승인이 필요합니다."
 }
 
-$workflowCheck = Invoke-Native "git" @("show", "origin/$SourceBranch`:.github/workflows/$WorkflowFile") -Capture
+$workflowCheck = Invoke-Native "git" @("show", "${sourceSha}:.github/workflows/$WorkflowFile") -Capture
 if (-not (($workflowCheck -join "`n").Contains("npm run build:production:pages"))) {
-    throw "origin/$SourceBranch에 최신 $WorkflowFile 이 없습니다. 최신 전체 패키지를 Staging 브랜치에 먼저 배포하세요."
+    throw "로컬 배포 커밋에 Production Pages workflow가 없습니다."
 }
-Write-Host "[+] Staging source에 Production Pages workflow 확인 완료"
+Write-Host "[+] 로컬 소스에 Production Pages workflow 확인 완료"
 
 Write-Section "[3/8] Production Clerk publishable key 확인"
 $secretNames = Invoke-Native "gh" @("secret", "list", "--repo", $repo, "--json", "name", "--jq", ".[].name") -Capture
@@ -156,7 +151,7 @@ if ($withDatedBackup) {
 }
 Write-Host "     gh-pages-2 / gh-pages2 must not be changed"
 Write-Host "  3) Set GitHub Pages build_type=workflow"
-Write-Host "  4) Promote origin/$SourceBranch to origin/$ProductionBranch"
+Write-Host "  4) Push validated local SHA to origin/$ProductionBranch"
 Write-Host "  5) Validate $WorkflowFile for Production build/deploy"
 
 if (-not $Yes) {
@@ -168,14 +163,14 @@ Write-Section "[5/8] 운영 백업 보존/생성"
 # A rolling backup is mandatory for BOTH Y and N, with an additional dated
 # immutable snapshot for Y only. Recheck all refs before any write.
 $currentBeforeBackup = Get-RemoteSha $ProductionBranch
-$currentSourceBeforeBackup = Get-RemoteSha $SourceBranch
+$currentSourceBeforeBackup = (Invoke-Native "git" @("rev-parse", "HEAD") -Capture | Out-String).Trim()
 if ($currentBeforeBackup -ne $productionSha -or $currentSourceBeforeBackup -ne $sourceSha) {
-    throw "Staging or Production SHA changed after preflight. No promotion."
+    throw "로컬 소스 또는 Production SHA가 사전 점검 이후 변경됐습니다."
 }
 foreach ($branch in @($RollingBackupBranch, $DatedBackupBranch)) {
     if (-not $branch) { continue }
     if ($branch -eq "gh-pages-2" -or $branch -eq "gh-pages2" -or
-        $branch -eq $ProductionBranch -or $branch -eq $SourceBranch) {
+        $branch -eq $ProductionBranch) {
         throw "Protected source, production or historic Firebase branch cannot be a backup target: $branch"
     }
 }
@@ -223,15 +218,12 @@ $pagesBuildType = (Invoke-Native "gh" @("api", "repos/$repo/pages", "--jq", ".bu
 if ($pagesBuildType -ne "workflow") { throw "GitHub Pages build_type=workflow 전환에 실패했습니다." }
 Write-Host "[+] build_type=workflow"
 
-Write-Section "[7/8] Staging source를 gh-pages로 승격"
+Write-Section "[7/8] 로컬 검증 SHA를 Production gh-pages로 직접 배포"
 # Re-read both refs immediately before the destructive ref update.
 $currentProductionSha = Get-RemoteSha $ProductionBranch
-$currentSourceSha = Get-RemoteSha $SourceBranch
-if ($currentProductionSha -ne $productionSha) {
-    throw "실행 도중 origin/$ProductionBranch가 변경되었습니다. 승격을 중단합니다."
-}
-if ($currentSourceSha -ne $sourceSha) {
-    throw "실행 도중 origin/$SourceBranch가 변경되었습니다. 승격을 중단합니다."
+$currentSourceSha = (Invoke-Native "git" @("rev-parse", "HEAD") -Capture | Out-String).Trim()
+if ($currentProductionSha -ne $productionSha -or $currentSourceSha -ne $sourceSha) {
+    throw "실행 중 Production 또는 로컬 SHA가 변경됐습니다."
 }
 
 Invoke-Native "git" @(
@@ -266,13 +258,11 @@ for ($i = 0; $i -lt 30; $i++) {
 if (-not $runId) { throw "gh-pages push로 시작된 workflow run을 찾지 못했습니다." }
 Write-Host "[+] Workflow Run ID: $runId"
 
-if (-not $SkipWorkflowWatch) {
-    Invoke-Native "gh" @("run", "watch", $runId, "--repo", $repo, "--exit-status")
-}
+Invoke-Native "gh" @("run", "watch", $runId, "--repo", $repo, "--exit-status")
 
 $finalRollingSha = Get-RemoteSha $RollingBackupBranch
 $finalProductionSha = Get-RemoteSha $ProductionBranch
-$finalSourceSha = Get-RemoteSha $SourceBranch
+$finalSourceSha = (Invoke-Native "git" @("rev-parse", "HEAD") -Capture | Out-String).Trim()
 if ($finalProductionSha -ne $finalSourceSha) { throw "Final Production/Source SHA mismatch." }
 if ($finalRollingSha -ne $verifiedRollingSha) { throw "Rolling backup ref changed during deployment." }
 if ($withDatedBackup) {
@@ -287,7 +277,7 @@ if ($withDatedBackup) {
     Write-Host "  dated       origin/$DatedBackupBranch = $($finalDatedSha.Substring(0,12))"
 }
 Write-Host "  production  origin/$ProductionBranch = $($finalProductionSha.Substring(0,12))"
-Write-Host "  source      origin/$SourceBranch = $($finalSourceSha.Substring(0,12))"
+Write-Host "  source      LOCAL HEAD = $($finalSourceSha.Substring(0,12))"
 Write-Host "  site        https://$ExpectedDomain/"
 Write-Host ""
 Write-Host "운영 index.html은 /assets/*.js를 참조해야 하며 /src/user-main.jsx를 직접 참조하면 안 됩니다."

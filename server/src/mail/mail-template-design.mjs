@@ -97,7 +97,7 @@ export const renderDesignedMail = ({template, values, variables, design}) => {
 export const createMailPreviewValues = (variables = []) => {
   const examples = {
     name:'홍길동', teamName:'운영팀', siteUrl:getMailPublicSiteUrl(),
-    assetName:'노트북', assetCode:'MK-001', requestNumber:'TEST-0001',
+    assetName:'노트북', assetCode:'MK-001', requestNumber:'TEST-0001', rentalPurpose:'교육 실습 및 회의 자료 작성',
     rentalDueAt:'2026-10-30 18:00', rentalStartAt:'2026-10-23 09:00',
     previousRentalDueAt:'2026-10-30 18:00', newRentalDueAt:'2026-11-02 18:00',
     inquiryTitle:'대여 방법 문의', inquiryNumber:'Q-1001',

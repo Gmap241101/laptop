@@ -17,7 +17,7 @@ ok(!startup.includes('createP103Dispatcher'),'no live mail dispatcher');
 const app=source('server/src/app.mjs');
 for(const x of ["'/api/admin/mail-schedule/preview'","'/api/admin/mail-queue'",'mailQueueRetryMatch','admin_owner_required'])ok(app.includes(x),'owner route '+x);
 const ui=source('src/admin/AdminMailNotificationsPanel.jsx');
-for(const x of ['반납 알림 대상 확인','대상 확인','retryEligible','재처리'])ok(ui.includes(x),'UI '+x);
+for(const x of ['반납 알림 대상 확인','대상 확인','confirmMailAction','재처리'])ok(ui.includes(x),'UI '+x);
 let called=[];
 const pool={async query(sql,args=[]){called.push({sql,args});
  if(sql.includes('COUNT(*) FILTER'))return {rows:[{due_tomorrow:2,overdue:1}]};

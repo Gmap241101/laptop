@@ -33,7 +33,7 @@ export const createRentalRequestWriteService = ({
   if (!userRepository || typeof userRepository.findByClerkUserId !== 'function') throw new TypeError('userRepository is required.');
   if (!firebaseLinkRepository || typeof firebaseLinkRepository.findByAppUserId !== 'function') throw new TypeError('firebaseLinkRepository is required.');
   if (!memberRepository || typeof memberRepository.findByAppUserId !== 'function') throw new TypeError('memberRepository is required.');
-  if (!rentalRequestWriteRepository || typeof rentalRequestWriteRepository.createAuthoritative !== 'function') throw new TypeError('rentalRequestWriteRepository is required.');
+  if (!rentalRequestWriteRepository || typeof rentalRequestWriteRepository.createAuthoritative !== 'function' || typeof rentalRequestWriteRepository.findByAppUserAndIdempotency !== 'function') throw new TypeError('rentalRequestWriteRepository is required.');
   if (!postgresSource || typeof postgresSource.getPublicConfig !== 'function' || typeof postgresSource.getRentalAsset !== 'function') throw new TypeError('postgresSource is required.');
   const sourceClient = postgresSource;
 
@@ -73,6 +73,29 @@ export const createRentalRequestWriteService = ({
       const normalized = normalizeInput(input);
       const { appUser, firebaseLink, memberAccount } = await resolveContext(clerkUserId, firebaseIdentity);
 
+      // Replays must reach the authoritative idempotency record before
+      // checking today's availability: their own reservation may now be active.
+      const reuse = (previous) => {
+        if (String(previous.appUserId) !== String(appUser.id) || previous.requesterUid !== firebaseLink.firebaseUid) {
+          throw serviceError('rental_request_id_conflict', 'Rental request identity does not match.', 409);
+        }
+        return Object.freeze({
+          request: previous,
+          availability: Object.freeze({
+            id: previous.id, laptopId: previous.laptopId, assetCategory: previous.assetCategory,
+            assetNo: previous.assetNo, startDate: previous.startDate, dueDate: previous.dueDate,
+            status: previous.status,
+          }),
+          reused: true, shadowSynchronized: true, authority: 'postgresql',
+          transactionSource: 'postgresql', firestoreMirror: 'retired',
+        });
+      };
+      const readPrevious = () => rentalRequestWriteRepository.findByAppUserAndIdempotency(
+        appUser.id, normalized.idempotencyKey,
+      );
+      const previous = await readPrevious();
+      if (previous) return reuse(previous);
+
       const [publicConfigDocument, assetDocument] = await Promise.all([
         sourceClient.getPublicConfig(),
         sourceClient.getRentalAsset({ assetId: normalized.laptopId }),
@@ -103,6 +126,9 @@ export const createRentalRequestWriteService = ({
         settings,
       });
       if (sourceConflict) {
+        // A concurrent submission could have committed since the first lookup.
+        const committed = await readPrevious();
+        if (committed) return reuse(committed);
         const conflict = serviceError('rental_request_asset_conflict', 'Selected rental asset is already reserved.', 409);
         conflict.blockingRequest = sourceConflict;
         throw conflict;
@@ -149,6 +175,7 @@ export const createRentalRequestWriteService = ({
         postOverduePenaltyEnabled: Boolean(settings.postOverduePenaltyEnabled ?? false),
       });
 
+      if (result.reused) return reuse(result.request);
       return Object.freeze({
         request: result.request,
         availability,

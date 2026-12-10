@@ -139,6 +139,7 @@ docs/github-education/VERCEL_PHASE32_ACCOUNT_LIFECYCLE_POSTGRESQL_AUTHORITY_VARS
 docs/github-education/VERCEL_PHASE33_USER_CLERK_SITE_POLICY_AUTHORITY_VARS_TEMPLATE.txt
 docs/github-education/VERCEL_PHASE34_ADMIN_CONTENT_POSTGRESQL_AUTHORITY_VARS_TEMPLATE.txt
 docs/github-education/VERCEL_PHASE4_CLERK_STAGING_VARS_TEMPLATE.txt
+docs/p1-11/CANDIDATE_DO_NOT_DEPLOY.md
 docs/performance-optimization/README.md
 docs/performance-optimization/diffs/P0_AUTH_LOADING_RENDER_STABILITY_DASHBOARD_FIX.diff
 docs/performance-optimization/diffs/P0_FIRESTORE_CAPACITY_DASHBOARD_TAB_COUNT_REQUEST_FIX.diff
@@ -538,6 +539,8 @@ public/holidays/kr-holidays-2030.json
 public/holidays/kr-holidays-2031.json
 public/holidays/kr-holidays-2032.json
 public/images/20260624_182456157.jpg
+public/images/751111324_18402496432094300_3439452194021199967_n.jpg
+public/images/755397584_18182160892404396_7188610713081943298_n.jpg
 public/images/main_02.png
 public/images/main_02_m.png
 public/images/samsung_P460.jpg
@@ -594,6 +597,7 @@ server/migrations/049_phase34_p1_08_mail_preflight_review_audit.sql
 server/migrations/050_phase34_p1_08_mail_sandbox_review_ledger.sql
 server/migrations/051_phase34_p1_08_brevo_sandbox_one_shot_claim.sql
 server/migrations/052_phase34_p1_09_operator_control.sql
+server/migrations/053_phase34_p1_11_mail_operations.sql
 server/package-lock.json
 server/package.json
 server/scripts/backup-verification-worker.mjs
@@ -659,6 +663,8 @@ server/src/mail/mail-p108-protected-bridge.mjs
 server/src/mail/mail-p109-brevo-sender.mjs
 server/src/mail/mail-p109-dispatcher.mjs
 server/src/mail/mail-p109-runtime-control.mjs
+server/src/mail/mail-p111-operations.mjs
+server/src/mail/mail-p111-validity.mjs
 server/src/mail/mail-provider-config.mjs
 server/src/mail/mail-public-site-url.mjs
 server/src/mail/mail-queue-operations.mjs
@@ -1006,6 +1012,9 @@ tools/backend/smoke-phase34-p1-08-gate-c-provider-contract.mjs
 tools/backend/smoke-phase34-p1-08-integrated-gate-a.mjs
 tools/backend/smoke-phase34-p1-09-live-control.mjs
 tools/backend/smoke-phase34-p1-10-ui-mail.mjs
+tools/backend/smoke-phase34-p1-11-g11-diagnostics.mjs
+tools/backend/smoke-phase34-p1-11-g14-preflight.mjs
+tools/backend/smoke-phase34-p1-11-operations.mjs
 tools/backend/smoke-phase34-p1-mail-control-plane.mjs
 tools/backend/smoke-phase34-private-inquiry-board.mjs
 tools/backend/smoke-phase34-production-domain-config.mjs

@@ -1532,9 +1532,9 @@ export const requestAdminMailPreflightReview = async ({clerk,apiBaseUrl,fetchImp
   }
   return payload.mailPreflightReview;
 };
-export const requestAdminMailQueue = async ({clerk,apiBaseUrl,fetchImpl,page,pageSize,status,search}) => {
+export const requestAdminMailQueue = async ({clerk,apiBaseUrl,fetchImpl,page,pageSize,status,search,historyVersion,event,error,from,to}) => {
   const paged=Number.isSafeInteger(page);
-  const qs=paged ? '?'+new URLSearchParams({page:String(page),pageSize:String(pageSize),status:status||'all',search:search||''}).toString() : '';
+  const qs=paged ? '?'+new URLSearchParams({page:String(page),pageSize:String(pageSize),status:status||'all',search:search||'',...(historyVersion===2?{historyVersion:'2',event:event||'',error:error||'',from:from||'',to:to||''}:{})}).toString() : '';
   const {response,payload}=await requestWithSession({clerk,apiBaseUrl,fetchImpl,path:'/api/admin/mail-queue'+qs,method:'GET'});
   if(!response.ok || payload?.mailQueue?.authority!=='postgresql') {
     const error=new Error('메일 발송 내역을 불러올 수 없습니다.');error.code=payload?.error||'mail_queue_read_failed';error.status=response.status;throw error;
@@ -2794,6 +2794,15 @@ export const createClerkStagingClient = ({ env, windowRef, documentRef, fetchImp
     async getAdminMailSchedulePreview() {
       const clerk=await initialize();
       return requestAdminMailSchedulePreview({clerk,apiBaseUrl:config.apiBaseUrl,fetchImpl});
+    },
+    async adminMailOperation(path,method='GET',input,verified=false) {
+      const clerk=await initialize();
+      const verifiedSessionToken=verified?await waitForBackupReverificationClaims(()=>clerk.session.getToken({skipCache:true})):null;
+      const {response,payload}=await requestWithSession({clerk,apiBaseUrl:config.apiBaseUrl,fetchImpl,
+        path:'/api/admin/mail-operations/'+path,method,verifiedSessionToken,
+        ...(input===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(input)})});
+      if(!response.ok||!payload?.mailOperations){const error=new Error('메일 관리 요청을 완료하지 못했습니다.');error.code=payload?.error;error.status=response.status;throw error;}
+      return payload.mailOperations;
     },
     async retryAdminMail(id) {
       const clerk=await initialize();

@@ -11,14 +11,14 @@ export const MAIL_EVENTS = Object.freeze([
   entry('signup_submitted','회원','회원가입 신청 완료','user','{{name}}님, {{signupRequestedAt}}에 회원가입 신청이 접수되었습니다.\n{{siteUrl}}',['signupRequestedAt']),
   entry('signup_approved','회원','회원가입 승인 완료','user','{{name}}님, {{signupReviewedAt}}에 회원가입이 승인되었습니다.\n{{siteUrl}}',['signupRequestedAt','signupReviewedAt']),
   entry('signup_rejected','회원','회원가입 거절','user','{{name}}님, 회원가입 신청이 승인되지 않았습니다.\n{{siteUrl}}',['signupRequestedAt','signupReviewedAt','signupDecisionAt']),
-  entry('rental_submitted','대여','대여 신청 완료','user','{{name}}님, {{rentalRequestedAt}}에 대여 신청이 접수되었습니다.\n{{assetName}}\n{{siteUrl}}',['rentalRequestedAt','assetName','assetCode','requestNumber','rentalStartAt','rentalDueAt']),
+  entry('rental_submitted','대여','대여 신청 완료','user','{{name}}님, {{rentalRequestedAt}}에 대여 신청이 접수되었습니다.\n{{assetName}}\n{{siteUrl}}',['rentalRequestedAt','assetName','assetCode','requestNumber','rentalStartAt','rentalDueAt','rentalPurpose']),
   entry('rental_approved','대여','대여 승인 완료','user','{{name}}님, 대여가 승인되었습니다.\n반납 예정일: {{rentalDueAt}}\n{{siteUrl}}',['rentalRequestedAt','rentalApprovedAt','rentalStartAt','rentalDueAt','assetName','assetCode','requestNumber']),
   entry('rental_rejected','대여','대여 거절','user','{{name}}님, 대여 신청이 승인되지 않았습니다.\n{{siteUrl}}',['rentalRequestedAt','rentalRejectedAt','rentalRejectionReason','assetName','requestNumber']),
   entry('rental_returned','대여','반납 완료','user','{{name}}님, {{rentalReturnedAt}}에 반납이 완료되었습니다.\n{{siteUrl}}',['rentalRequestedAt','rentalDueAt','rentalReturnedAt','assetName','assetCode','requestNumber']),
   entry('rental_overdue','대여','연체 중 안내','user','{{name}}님, 대여 기기가 연체 상태입니다.\n반납 예정일: {{rentalDueAt}}\n{{siteUrl}}',['rentalDueAt','rentalStartAt','assetName','assetCode','requestNumber']),
   entry('membership_withdrawn','회원','회원 탈퇴 완료','user','{{name}}님, 회원 탈퇴가 완료되었습니다.',['withdrawnAt']),
   entry('admin_signup_pending','관리자','가입 승인 요청','admin','{{name}}님의 회원가입 요청이 접수되었습니다.\n신청일시: {{signupRequestedAt}}\n{{siteUrl}}',['signupRequestedAt']),
-  entry('admin_rental_pending','관리자','대여 신청 요청','admin','{{name}}님의 대여 신청이 접수되었습니다.\n신청일시: {{rentalRequestedAt}}\n{{siteUrl}}',['rentalRequestedAt','rentalStartAt','rentalDueAt','assetName','assetCode','requestNumber']),
+  entry('admin_rental_pending','관리자','대여 신청 요청','admin','{{name}}님의 대여 신청이 접수되었습니다.\n신청일시: {{rentalRequestedAt}}\n{{siteUrl}}',['rentalRequestedAt','rentalStartAt','rentalDueAt','assetName','assetCode','requestNumber','rentalPurpose']),
   entry('rental_due_reminder','대여','반납 예정일 사전 알림','user','{{name}}님, 반납 예정일이 다가왔습니다.\n{{rentalDueAt}}\n{{siteUrl}}',['rentalDueAt','rentalStartAt','assetName','assetCode','requestNumber']),
   entry('extension_approved','대여','대여 연장 승인','user','{{name}}님, 연장 신청이 승인되었습니다.\n변경된 반납 예정일: {{newRentalDueAt}}\n{{siteUrl}}',['extensionRequestedAt','extensionDecisionAt','previousRentalDueAt','newRentalDueAt','assetName','requestNumber']),
   entry('extension_rejected','대여','대여 연장 거절','user','{{name}}님, 연장 신청이 승인되지 않았습니다.\n기존 반납 예정일: {{previousRentalDueAt}}\n{{siteUrl}}',['extensionRequestedAt','extensionDecisionAt','previousRentalDueAt','extensionRejectionReason','assetName','requestNumber']),
@@ -120,8 +120,9 @@ export const validateMailEventUpdate = (key, input) => {
   const body = format === 'html' ? sanitizeMailHtml(input.body.trim()) : input.body.trim();
   if (subject.length < 1 || subject.length > 150 || /[\r\n<>]/.test(subject)) throw mailError('mail_subject_invalid');
   if (body.length < 1 || body.length > (format === 'html' ? 16000 : 6000) || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(body)) throw mailError('mail_body_invalid');
-  validatePlaceholders(subject, event.variables);
+  validatePlaceholders(subject, event.variables.filter(v=>v!=='rentalPurpose'));
   validatePlaceholders(body, event.variables);
+  if(format==='html' && /<[^>]*{{\s*rentalPurpose\s*}}[^>]*>/i.test(body)) throw mailError('mail_template_variable_not_allowed');
   return Object.freeze({ enabled: input.enabled, subject, body, bodyFormat: format, expectedRevision: input.expectedRevision });
 };
 const textFromMailHtml = (value) => value.replace(/<\/(p|div|h[1-3]|li|tr)>/gi, '\n').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&').trim();
@@ -132,9 +133,12 @@ export const renderMailTemplate = (template, values, variables) => {
     const value = String(values[key]);
     return html ? escapeMailHtml(value) : value;
   });
+  validatePlaceholders(template.subject, variables.filter(v=>v!=='rentalPurpose'));
   const subject = fill(template.subject);
+  if(subject.length>200 || /[\r\n\u0000-\u001f]/.test(subject)) throw mailError('mail_subject_invalid');
   const bodyFormat = template.bodyFormat === 'html' ? 'html' : 'text';
   if (bodyFormat === 'html') {
+    if(/<[^>]*{{\s*rentalPurpose\s*}}[^>]*>/i.test(template.body)) throw mailError('mail_template_variable_not_allowed');
     const html = fill(sanitizeMailHtml(template.body), true);
     return Object.freeze({ subject, text: textFromMailHtml(html), html });
   }

@@ -80,6 +80,38 @@ export function createMailQueueOperations(pool) {
           errorCode:row.last_error_code||'',retryEligible:row.safe_retry_candidate===true,
           createdAt:row.created_at,updatedAt:row.updated_at,sentAt:row.sent_at}))});
     },
+    // All list counts and rows share one PostgreSQL statement snapshot.
+    async listPagedV2({page=1,pageSize=10,status='all',search='',event='',error='',from='',to=''}={}) {
+      if(!Number.isSafeInteger(page)||page<1||page>1000000||![10,30,50].includes(pageSize))throw bad('mail_queue_page_invalid');
+      if(!['all','queued','retry','processing','sent','failed','cancelled','uncertain'].includes(status))throw bad('mail_queue_status_invalid');
+      if(typeof search!=='string'||search.length>120)throw bad('mail_queue_search_invalid');
+      if(event&&!Object.hasOwn(MAIL_EVENT_BY_KEY,event))throw bad('mail_queue_event_invalid');
+      if(typeof error!=='string'||(error&&!/^[a-z0-9_]{1,80}$/.test(error)))throw bad('mail_queue_error_invalid');
+      const validDate=v=>v===''||typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+      if(!validDate(from)||!validDate(to)||(from&&to&&from>to))throw bad('mail_queue_date_invalid');
+      const term=search.trim().toLocaleLowerCase();
+      const keys=Object.entries(MAIL_EVENT_BY_KEY).filter(([k,v])=>term&&(k.toLocaleLowerCase().includes(term)||v.title.toLocaleLowerCase().includes(term))).map(([k])=>k);
+      const {rows:[result]}=await pool.query(`WITH filtered AS (
+        SELECT o.id,o.event_key,o.state,o.recipient_email,o.attempt_count,o.last_error_code,o.created_at,o.updated_at,o.sent_at
+        FROM app_mail_outbox o WHERE ($1='' OR strpos(lower(o.id::text),$1)>0 OR strpos(lower(o.event_key),$1)>0
+          OR o.event_key=ANY($2::text[]) OR strpos(lower(left(split_part(o.recipient_email,'@',1),1)||'***@'||split_part(o.recipient_email,'@',2)),$1)>0)
+          AND ($3='' OR o.event_key=$3) AND ($4='' OR o.last_error_code=$4)
+          AND (NULLIF($5,'') IS NULL OR o.created_at>= (NULLIF($5,'')::date::timestamp AT TIME ZONE 'Asia/Seoul'))
+          AND (NULLIF($6,'') IS NULL OR o.created_at< ((NULLIF($6,'')::date+1)::timestamp AT TIME ZONE 'Asia/Seoul'))
+      ), counts AS (SELECT state,count(*)::integer AS total FROM filtered GROUP BY state),
+      matching AS (SELECT * FROM filtered WHERE $7='all' OR state=$7),
+      totals AS (SELECT count(*)::integer AS total FROM matching),
+      bounds AS (SELECT total,GREATEST(1,CEIL(total::numeric/$8::integer)::integer) AS pages FROM totals),
+      windowed AS (SELECT * FROM matching ORDER BY created_at DESC,id DESC LIMIT $8::integer
+          OFFSET (SELECT (LEAST($9::integer,pages)-1)*$8::integer FROM bounds))
+      SELECT total,pages,LEAST($9::integer,pages) AS page,NOW() AS observed_at,
+       COALESCE((SELECT jsonb_object_agg(state,total) FROM counts),'{}'::jsonb) AS counts,
+       COALESCE((SELECT jsonb_agg(to_jsonb(windowed) || jsonb_build_object('id',id::text) ORDER BY created_at DESC,id DESC) FROM windowed),'[]'::jsonb) AS records FROM bounds`,
+       [term,keys,event,error,from,to,status,pageSize,page]);
+      return {authority:'postgresql',page:result.page,pageSize,total:result.total,totalPages:result.pages,observedAt:result.observed_at,
+        status,search:search.trim(),counts:result.counts,rows:result.records.map(r=>({id:String(r.id),eventKey:r.event_key,eventTitle:MAIL_EVENT_BY_KEY[r.event_key]?.title||r.event_key,
+        state:r.state,recipientMasked:mask(r.recipient_email),attemptCount:r.attempt_count,errorCode:r.last_error_code||'',createdAt:r.created_at,updatedAt:r.updated_at,sentAt:r.sent_at}))};
+    },
     async cancel({id,actorClerkUserId}) {
       const key=String(id||'');
       if(!/^[1-9]\d{0,18}$/.test(key))throw bad('mail_queue_id_invalid');

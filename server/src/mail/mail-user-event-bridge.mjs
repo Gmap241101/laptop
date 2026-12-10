@@ -17,10 +17,11 @@ export const rentalMailValues = (eventKey, rental, overrides={}) => ({
   siteUrl:getMailPublicSiteUrl(), requestNumber:trim(rental.id), assetName:trim(rental.assetCategory),
   assetCode:trim(rental.assetNo), rentalRequestedAt:trim(rental.requestedAt),
   rentalStartAt:asDate(rental.startDate), rentalDueAt:asDate(rental.dueDate),
+  ...(MAIL_EVENT_BY_KEY[eventKey].variables.includes('rentalPurpose') ? {rentalPurpose: Array.from(trim(rental.purpose)).slice(0,2000).join('')||'미입력'} : {}),
   ...overrides,
 });
 export const memberMailValues = (eventKey, member, overrides={}) => ({
-  ...emptyValuesFor(eventKey), name:trim(member.name || member.memberName),
+  ...emptyValuesFor(eventKey), _memberId:trim(member.firebase_uid||member.firebaseUid||member.uid), name:trim(member.name || member.memberName),
   teamName:trim(member.team || member.memberTeam), siteUrl:getMailPublicSiteUrl(), ...overrides,
 });
 export const inquiryMailValues = (eventKey, inquiry, overrides={}) => ({

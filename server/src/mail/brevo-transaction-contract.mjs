@@ -73,7 +73,13 @@ export const parseBrevoAcceptance = (status, body) => {
 // Not called by the web dyno or production dispatcher.
 export const executeBrevoTransaction = async ({ config, message, fetchImpl }) => {
   if (typeof fetchImpl !== 'function') throw new TypeError('explicit HTTP transport required');
-  const request = prepareBrevoTransaction({config,message});
+  let request;
+  try { request = prepareBrevoTransaction({config,message}); }
+  catch (error) {
+    // Only this explicitly bounded stage proves that no transport was called.
+    if (error instanceof MailProviderError) error.stage = 'preflight';
+    throw error;
+  }
   let response;
   try {
     response = await fetchImpl(request.url, {
@@ -88,7 +94,12 @@ export const executeBrevoTransaction = async ({ config, message, fetchImpl }) =>
     throw fail('provider_outcome_uncertain',{retryable:false});
   }
   if (!response || typeof response.status !== 'number') throw fail('provider_outcome_uncertain');
-  if (response.status !== 201) throw classifyBrevoSendFailure(response.status);
+  if (response.status !== 201) {
+    const error=classifyBrevoSendFailure(response.status);
+    try{const body=await response.json();if(['invalid_parameter','missing_parameter','unauthorized','permission_denied','not_found','duplicate_parameter','out_of_range','too_many_requests'].includes(body?.code))error.providerCode=body.code;}catch{}
+    if(response.status===429){const raw=response.headers?.get?.('retry-after');if(/^\d+$/.test(raw||''))error.retryAfterSeconds=Math.min(86400,Math.max(1,Number(raw)));}
+    throw error;
+  }
   let body;
   try { body = await response.json(); }
   catch { throw fail('provider_outcome_uncertain',{status:201,retryable:false}); }

@@ -11,7 +11,14 @@ const escapeText = (value) => String(value || '').replace(/[&<>"']/g, (c) => ({'
 const toEditorBody = ({ body, bodyFormat }) => bodyFormat === 'html' ? body : String(body || '').split(/\r?\n/).map((line) => `<p>${escapeText(line) || '&nbsp;'}</p>`).join('');
 const fromEvent = (event) => ({ enabled:event.enabled, subject:event.subject, body:toEditorBody(event), bodyFormat:'html' });
 const changed = (original, draft) => original?.enabled !== draft?.enabled || original?.subject !== draft?.subject || toEditorBody(original) !== draft?.body;
-const mailStateLabels = {queued:'발송 대기',retry:'재시도 대기',processing:'처리 중',sent:'발송 완료',failed:'발송 실패',cancelled:'취소',uncertain:'확인 필요'};
+const mailErrorLabels={provider_rejected:'공급자 거절(상세 미수집)',provider_rate_limited:'발송 한도 초과',provider_invalid_request:'잘못된 발송 요청',provider_authentication:'인증 오류',provider_permission:'권한 또는 IP 정책 확인',provider_resource_missing:'공급자 자원 확인',provider_invalid_content:'메일 내용 오류',provider_outcome_uncertain:'발송 결과 확인 필요',mail_acceptance_persist_failed:'접수 기록 저장 오류',mail_business_changed:'원본 업무 변경',mail_preflight_mail_not_configured:'발송 설정 사전검증 실패',mail_preflight_sender_invalid:'발신 주소 사전검증 실패',mail_preflight_recipient_invalid:'수신 주소 사전검증 실패',mail_preflight_recipient_not_allowlisted:'수신 대상 사전검증 실패',mail_preflight_mail_claim_invalid:'발송 예약 사전검증 실패',mail_preflight_message_subject_invalid:'메일 제목 사전검증 실패',mail_preflight_sender_name_invalid:'발신자 이름 사전검증 실패',mail_preflight_message_body_invalid:'메일 본문 사전검증 실패'};
+const mailStateLabels = {queued:'발송 대기',retry:'재시도 대기',processing:'처리 중',sent:'공급자 접수',failed:'발송 실패',cancelled:'취소',uncertain:'확인 필요'};
+const recoveryLabels={mail_environment_disabled:'운영 발송 설정을 확인하세요.',mail_gate_closed:'전체 발송 승인, 알림 사용 여부 또는 발송 보류 상태를 확인하세요.',mail_state_ineligible:'현재 상태에서는 발송을 다시 등록할 수 없습니다.',mail_business_unverified:'원본 업무의 현재 상태와 연결 정보를 확인하세요.',mail_recipient_ineligible:'수신자의 계정 및 알림 수신 설정을 확인하세요.',mail_resend_limit_or_pending:'재발송 상한 도달 또는 대기 중인 메일 존재',mail_retry_not_proven:'발송 실패 증거가 충분하지 않습니다.',mail_lineage_uncertain:'연결된 메일의 발송 결과를 먼저 확인하세요.'};
+const attemptLabels={accepted:'공급자 접수',rejected:'공급자 거절',retry:'재시도 대기',uncertain:'결과 확인 필요',reserved:'처리 중',cancelled:'취소'};
+const confirmationLabels={unconfirmed:'미확인',delivered:'전달',bounced:'반송',blocked:'차단'};
+const kst=value=>value?new Date(value).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}):'미수집';
+const safeCode=value=>typeof value==='string'&&/^[a-z][a-z0-9_]{0,79}$/.test(value)?value:'미수집';
+const tickLabels={sent:'공급자 접수',idle:'발송 대상 없음',empty:'발송 대상 없음',master_disabled:'발송 중지',tick_failed:'처리 오류',mail_tick_failed:'처리 오류',quota_exhausted:'발송 한도 소진'};
 // Server codes are retained only for diagnostic contracts. The admin UI must
 // display actionable messages rather than implementation-specific identifiers.
 const g6BlockerLabels = Object.freeze({
@@ -41,7 +48,7 @@ const variableLabels = {
   restrictedAt:'계정 제한 일시', unrestrictedAt:'계정 제한 해제 일시', restrictionReason:'제한 사유',
   rentalRequestedAt:'대여 신청 일시', rentalApprovedAt:'대여 승인 일시', rentalRejectedAt:'대여 거절 일시',
   rentalStartAt:'대여 시작일시', rentalDueAt:'반납 예정일', rentalReturnedAt:'실제 반납일시',
-  assetName:'기기 명칭', assetCode:'기기 관리번호', requestNumber:'신청번호', rentalRejectionReason:'대여 거절 사유',
+  assetName:'기기 명칭', assetCode:'기기 관리번호', requestNumber:'신청번호', rentalPurpose:'사용 목적', rentalRejectionReason:'대여 거절 사유',
   extensionRequestedAt:'연장 신청 일시', extensionDecisionAt:'연장 승인·거절 일시',
   previousRentalDueAt:'기존 반납 예정일', newRentalDueAt:'변경된 반납 예정일', extensionRejectionReason:'연장 거절 사유',
   inquirySubmittedAt:'문의 등록 일시', answerCreatedAt:'답변 등록 일시', inquiryTitle:'문의 제목', inquiryNumber:'문의번호',
@@ -103,7 +110,7 @@ export default function AdminMailNotificationsPanel({ ctx }) {
     }catch(e){setDeliveryMessage(e?.code==='mail_delivery_queue_review_required'?
       '대기·오래된 메일 또는 처리 중인 메일이 있습니다. 대기 목록을 확인하고 취소하거나 검토하십시오.':
       e?.code==='mail_delivery_environment_blocked'?'서버 설정이 발송을 허용하지 않습니다.':
-      '승인을 저장하지 못했습니다. 인증과 설정 상태를 확인한 뒤 다시 시도하십시오.');
+      '승인을 저장하지 못했습니다. 인증과 설정 상태를 확인한 뒤 다시 시도하십시오. 오류 코드: mail_delivery_approval_failed');
       setDeliveryVerifyStep('idle');setDeliveryCode('');await reloadDelivery();}
     finally{setDeliveryBusy(false);}
   };
@@ -226,7 +233,7 @@ export default function AdminMailNotificationsPanel({ ctx }) {
               ? '현재 서버 환경에서는 점검 확인을 기록할 수 없습니다.'
               : code==='mail_preflight_confirmation_required'
                 ? '점검 확인에 동의한 후 다시 시도해 주세요.'
-                : '점검 기록 저장에 실패했습니다. 새 코드 요청 전 관리자에게 서버 기록 확인을 요청해 주세요.');
+                : '점검 기록 저장에 실패했습니다. 새 코드 요청 전 관리자에게 서버 기록 확인을 요청해 주세요. 오류 코드: mail_preflight_save_failed');
       setMailVerifyStep('idle');setMailVerifyCode('');
     }finally{setMailPreflightBusy(false);}
   };
@@ -237,8 +244,38 @@ export default function AdminMailNotificationsPanel({ ctx }) {
   const [queuePageSize,setQueuePageSize] = useState(10);
   const [queueStatus,setQueueStatus] = useState('all');
   const [queueSearch,setQueueSearch] = useState('');
+  const [queueEvent,setQueueEvent]=useState('');
+  const [queueError,setQueueError]=useState('');
+  const [queueFrom,setQueueFrom]=useState('');
+  const [queueTo,setQueueTo]=useState('');
   const [queueSearchSettled,setQueueSearchSettled] = useState('');
   const queueRequestSeq = useRef(0);
+  const [opsPolicy,setOpsPolicy]=useState(null);
+  const [limitDraft,setLimitDraft]=useState('');
+  const [opsBusy,setOpsBusy]=useState(false);
+  const [opsMessage,setOpsMessage]=useState('');
+  const [detail,setDetail]=useState(null);
+  const [actionResult,setActionResult]=useState(null);
+  const [reason,setReason]=useState('');
+  const [confirmation,setConfirmation]=useState('unconfirmed');
+  const [confirmationEvidence,setConfirmationEvidence]=useState('');
+  const [bodyCode,setBodyCode]=useState('');
+  const [bodyStep,setBodyStep]=useState(false);
+  const [bodyPreview,setBodyPreview]=useState(null);
+  const [actionKey,setActionKey]=useState(null);
+  const actionLock=useRef(false);
+  const loadOpsPolicy=async()=>{try{const p=await clerkStagingClient.adminMailOperation('policy');setOpsPolicy(p);setLimitDraft(String(p.resend_limit));}catch{setOpsMessage('발송 관리 정책을 조회하지 못했습니다.');}};
+  const saveLimit=async()=>{if(!/^\d+$/.test(limitDraft)||!Number.isSafeInteger(Number(limitDraft))||Number(limitDraft)>2147483647)return setOpsMessage('유효한 정수 횟수를 입력하세요.');
+    setOpsBusy(true);setOpsMessage('');try{await clerkStagingClient.adminMailOperation('policy','PATCH',{limit:Number(limitDraft)});await loadOpsPolicy();setOpsMessage('재발송 상한을 저장했습니다.');}catch{setOpsMessage('재발송 상한을 저장하지 못했습니다. 오류 코드: mail_resend_policy_save_failed');}finally{setOpsBusy(false);}};
+  const showDetail=async id=>{setOpsBusy(true);setQueueMessage('');setDetail(null);setReason('');setConfirmation('unconfirmed');setConfirmationEvidence('');setBodyPreview(null);setBodyStep(false);setBodyCode('');setActionKey(crypto.randomUUID());
+    try{setDetail(await clerkStagingClient.adminMailOperation(id+'/detail'));}catch{setQueueMessage('메일 상세 정보를 조회하지 못했습니다.');}finally{setOpsBusy(false);}};
+  const confirmMailAction=async()=>{if(actionLock.current||!detail?.eligible)return;actionLock.current=true;setOpsBusy(true);
+    try{const result=await clerkStagingClient.adminMailOperation(detail.id+'/action','POST',{requestKey:actionKey,expectedState:detail.state,reason:reason||null});
+      setDetail(null);setActionResult({originalId:detail.id,resultId:result.id});await reloadQueue();setQueueMessage((result.action==='resend'?'재발송':'재처리')+' 대기열에 등록했습니다. #'+result.id);
+    }catch{setQueueMessage('발송 등록에 실패했습니다. 상세 상태와 설정을 다시 확인하세요. 오류 코드: mail_action_registration_failed');setDetail(null);}
+    finally{setOpsBusy(false);actionLock.current=false;}};
+  const viewOriginal=async()=>{setOpsBusy(true);try{await clerkStagingClient.beginAdminMailReverification();setBodyStep(true);}catch{setQueueMessage('본문 조회 인증을 시작하지 못했습니다.');}finally{setOpsBusy(false);}};
+  const verifyOriginal=async()=>{setOpsBusy(true);try{await clerkStagingClient.completeAdminMailReverification(bodyCode);setBodyCode('');setBodyStep(false);setBodyPreview(await clerkStagingClient.adminMailOperation(detail.id+'/body','POST',{},true));}catch{setQueueMessage('원본 본문 인증 또는 조회에 실패했습니다.');setBodyCode('');setBodyStep(false);}finally{setOpsBusy(false);}};
   const [preview,setPreview] = useState(null);
   const [previewBusy,setPreviewBusy] = useState(false);
   const [previewMessage,setPreviewMessage] = useState('');
@@ -252,21 +289,14 @@ export default function AdminMailNotificationsPanel({ ctx }) {
     const requestId=++queueRequestSeq.current;
     setQueueBusy(true);setQueueMessage('');
     try{
-      const result=await clerkStagingClient.getAdminMailQueue({page,pageSize,status,search});
+      const result=await clerkStagingClient.getAdminMailQueue({page,pageSize,status,search,historyVersion:2,event:queueEvent,error:queueError,from:queueFrom,to:queueTo});
       if(requestId!==queueRequestSeq.current)return;
       setQueue(result);
       if(page>result.totalPages)setQueuePage(result.totalPages);
     }catch{if(requestId===queueRequestSeq.current)setQueueMessage('발송 내역을 불러오지 못했습니다.');}
     finally{if(requestId===queueRequestSeq.current)setQueueBusy(false);}
   };
-  const retryMail=async(id)=>{
-    if(!window.confirm('안전하게 재처리할 수 있는 메일만 대기 상태로 전환합니다. 계속하시겠습니까?'))return;
-    setQueueBusy(true);setQueueMessage('');
-    try{await clerkStagingClient.retryAdminMail(id);
-      setQueueMessage('재처리 대기 상태로 변경했습니다.');await reloadQueue();}
-    catch{setQueueMessage('이 메일은 안전하게 재처리할 수 없습니다.');}
-    finally{setQueueBusy(false);}
-  };
+  const retryMail=async(id)=>showDetail(id);
   const cancelQueued=async(id)=>{
     if(!window.confirm('선택한 대기 메일을 취소하시겠습니까?'))return;
     setQueueBusy(true);setQueueMessage('');
@@ -288,14 +318,15 @@ export default function AdminMailNotificationsPanel({ ctx }) {
     } catch { setMessage('알림 설정을 불러오지 못했습니다.'); }
     finally { setBusy(false); }
   };
-  useEffect(() => { if (owner && (activeTab==='design'||activeTab==='preflight') && !snapshot) void load(); }, [owner,activeTab]);
+  useEffect(()=>{if(owner&&(activeTab==='design'||activeTab==='preflight'))void loadOpsPolicy();},[owner,activeTab]);
+  useEffect(() => { if (owner && (activeTab==='design'||activeTab==='preflight'||activeTab==='history') && !snapshot) void load(); }, [owner,activeTab]);
   useEffect(() => { if (owner && activeTab==='preflight') void reloadMailPreflight(); }, [owner,activeTab]);
   useEffect(()=>{const id=setTimeout(()=>setQueueSearchSettled(queueSearch.trim()),250);return ()=>clearTimeout(id);},[queueSearch]);
   useEffect(()=>{
     if(!owner||activeTab!=='history')return;
     void reloadQueue({page:queuePage,pageSize:queuePageSize,status:queueStatus,search:queueSearchSettled});
     return ()=>{queueRequestSeq.current++;};
-  },[owner,activeTab,queuePage,queuePageSize,queueStatus,queueSearchSettled]);
+  },[owner,activeTab,queuePage,queuePageSize,queueStatus,queueSearchSettled,queueEvent,queueError,queueFrom,queueTo]);
   const current = useMemo(() => snapshot?.events?.find((event) => event.key === selected), [snapshot,selected]);
   const draft = drafts[selected] || null;
   const pending = Boolean(current && draft && changed(current,draft));
@@ -310,7 +341,7 @@ export default function AdminMailNotificationsPanel({ ctx }) {
     try{
       const data=await clerkStagingClient.manageAdminMailDesign('draft',{...designDraft,expectedRevision:snapshot.revision});
       setSnapshot(data);setDesignDraft(data.designDraft);setDesignMessage('초안을 저장했습니다. 실제 발송에는 아직 적용되지 않았습니다.');
-    }catch(error){setDesignMessage(error?.status===409?'다른 관리자가 먼저 변경했습니다. 새로고침 후 다시 저장하세요.':'디자인 설정을 저장하지 못했습니다. 입력 내용을 확인해 주세요.');}
+    }catch(error){setDesignMessage(error?.status===409?'다른 관리자가 먼저 변경했습니다. 새로고침 후 다시 저장하세요.':'디자인 설정을 저장하지 못했습니다. 입력 내용을 확인해 주세요. 오류 코드: mail_design_save_failed');}
     finally{setBusy(false);}
   };
   const publishDesign=async(restoreRevision=null)=>{
@@ -341,7 +372,7 @@ export default function AdminMailNotificationsPanel({ ctx }) {
       setSnapshot(data);
       setDrafts(Object.fromEntries(data.events.map((event) => [event.key,fromEvent(event)])));
       setMessage('저장되었습니다.');
-    } catch (e) { setMessage(e?.status === 409 ? '다른 관리자가 먼저 변경했습니다. 다시 불러온 후 저장하세요.' : '저장하지 못했습니다. 본문 형식과 변수를 확인해 주세요.'); }
+    } catch (e) { setMessage(e?.status === 409 ? '다른 관리자가 먼저 변경했습니다. 다시 불러온 후 저장하세요.' : '저장하지 못했습니다. 본문 형식과 변수를 확인해 주세요. 오류 코드: mail_template_save_failed'); }
     finally { setBusy(false); }
   };
   const copyVariable = async (name) => {
@@ -364,11 +395,20 @@ export default function AdminMailNotificationsPanel({ ctx }) {
     <AdminPageHeader title="이메일 알림 관리" description="이메일 발송 상태와 내역을 확인하고, 알림 유형 및 이메일 디자인을 관리합니다."
       badge={<OwnerSettingsBadge isOwner={owner} />}/>
     <div className="flex flex-wrap gap-2" role="tablist" aria-label="이메일 알림 관리 메뉴">
-      {[['preflight','발송 전 점검'],['history','발송 내역 관리'],['design','알림 설정 및 디자인']].map(([key,label])=><button
+      {[['preflight','운영 상태 및 점검'],['history','발송 내역 관리'],['design','알림 설정 및 디자인']].map(([key,label])=><button
         key={key} type="button" role="tab" aria-selected={activeTab===key} onClick={()=>switchTab(key)}
         className={`rounded-xl border px-4 py-2.5 text-xs font-semibold transition ${activeTab===key?'border-orange-500 bg-orange-500 text-white shadow-sm':'border-slate-200 bg-white text-slate-600 hover:border-orange-300 hover:text-orange-600'}`}>{label}</button>)}
     </div>
     {activeTab==='preflight'&&<div className="space-y-4" role="tabpanel">
+    <div className="rounded-xl border bg-white p-4 space-y-2"><h3 className="font-bold text-sm">발송 운영 상태</h3>
+      <p className="text-xs">최근 처리: {opsPolicy?.last_tick_at?new Date(opsPolicy.last_tick_at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}):'미확인'} · 최근 24시간 시도 {opsPolicy?.day_count??'-'} · 30일 시도 {opsPolicy?.month_count??'-'}</p>
+      <p className="text-xs">최근 처리 결과: {tickLabels[opsPolicy?.last_tick_code]||mailErrorLabels[opsPolicy?.last_tick_code]||'상세 확인 필요'} · {safeCode(opsPolicy?.last_tick_code)}</p>
+      <details className="text-xs"><summary className="cursor-pointer font-semibold">최근 이메일 등록 오류</summary>{(opsPolicy?.enqueueErrors||[]).length===0?<p>기록 없음</p>:<ul className="space-y-1">{opsPolicy.enqueueErrors.map(e=><li key={e.id}>#{e.id} · {kst(e.created_at)} · {snapshot?.events?.find?.(x=>x.key===e.event_key)?.title||safeCode(e.event_key)} · {({mail_admin_policy_read_failed:'알림 정책 조회 실패',mail_admin_recipient_read_failed:'관리자 수신자 조회 실패',mail_admin_recipient_limit_exceeded:'관리자 수신자 상한 초과'})[e.safe_code]||mailErrorLabels[e.safe_code]||'상세 확인 필요'} · {safeCode(e.safe_code)}</li>)}</ul>}</details>
+      <p className="text-xs">잔여 발송 한도: 24시간 {opsPolicy?.dailyRemaining??'-'} / {opsPolicy?.dailyLimit??'-'}건 · 30일 {opsPolicy?.monthlyRemaining??'-'} / {opsPolicy?.monthlyLimit??'-'}건</p>
+      <p className="text-xs">{!opsPolicy?'발송 보류 상태 미확인':opsPolicy.hold?'발송 보류: 인증 또는 권한 오류':'발송 보류 없음'}</p>
+      {opsPolicy?.hold&&<button type="button" disabled={opsBusy} className="rounded border p-2" onClick={async()=>{if(!window.confirm('오류 원인을 해결했습니까? 발송 보류를 해제하시겠습니까?'))return;setOpsBusy(true);try{await clerkStagingClient.adminMailOperation('release','POST');await loadOpsPolicy();}catch{setOpsMessage('보류를 해제하지 못했습니다.');}finally{setOpsBusy(false);}}}>보류 해제</button>}
+      <button type="button" className="rounded border p-2 text-xs" onClick={()=>void loadOpsPolicy()}>상태 새로고침</button><p role="status" className="text-xs">{opsMessage}</p></div>
+
     <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-bold text-slate-900">전체 이메일 발송 승인</h3>
@@ -453,7 +493,7 @@ export default function AdminMailNotificationsPanel({ ctx }) {
       {mailPreflight&&<div className="space-y-2 text-xs text-slate-700">
         <p>현재 발송: <strong>{deliveryControl?.active?'승인됨': '중지'}</strong> · 대기 {mailPreflight.counts?.queued||0}건 · 재시도 대기 {mailPreflight.counts?.retry||0}건 · 오래된 대기 {mailPreflight.agedCount||0}건</p>
         {(mailPreflight.samples||[]).length>0&&<p>확인할 메일: {mailPreflight.samples.map(r=>`#${r.id} (${mailStateLabels[r.state]||r.state})`).join(', ')}</p>}
-        {mailPreflight.latestReview&&<p>마지막 점검 확인: {new Date(mailPreflight.latestReview.createdAt).toLocaleString('ko-KR')}</p>}
+        {mailPreflight.latestReview&&<p>마지막 점검 확인: {new Date(mailPreflight.latestReview.createdAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})}</p>}
         <p className="text-slate-500">대기 메일 취소는 ‘발송 내역 관리’ 탭에서 처리할 수 있습니다.</p>
       </div>}
       {mailPreflightMessage&&<p role="status" className="text-xs text-slate-700">{mailPreflightMessage}</p>}
@@ -512,16 +552,23 @@ export default function AdminMailNotificationsPanel({ ctx }) {
             </select>
           </label>
         </div>
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="text-xs">이메일 유형<select aria-label="이메일 유형" value={queueEvent} onChange={e=>{setQueueEvent(e.target.value);setQueuePage(1);}} className="block w-full border rounded-lg p-2"><option value="">전체</option>{(snapshot?.events||[]).map(e=><option key={e.key} value={e.key}>{e.title}</option>)}</select></label>
+          <label className="text-xs">오류 유형<select aria-label="오류 유형" value={queueError} onChange={e=>{setQueueError(e.target.value);setQueuePage(1);}} className="block w-full border rounded-lg p-2"><option value="">전체</option>{Object.entries(mailErrorLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+          <label className="text-xs">등록일 시작<input type="date" value={queueFrom} max={queueTo||undefined} onChange={e=>{setQueueFrom(e.target.value);setQueuePage(1);}} className="block w-full border rounded-lg p-2"/></label>
+          <label className="text-xs">등록일 종료<input type="date" value={queueTo} min={queueFrom||undefined} onChange={e=>{setQueueTo(e.target.value);setQueuePage(1);}} className="block w-full border rounded-lg p-2"/></label>
+        </div>
+        {queue?.observedAt&&<p className="text-xs text-slate-500">조회 시각 {new Date(queue.observedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})}</p>}
         {queueMessage&&<p role="status" className="text-xs text-rose-700">{queueMessage}</p>}
         {queueBusy&&!queue&&<p className="py-6 text-center text-xs text-slate-500">발송 내역을 불러오는 중입니다.</p>}
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="w-full min-w-[790px] table-fixed text-left text-xs">
-            <thead className="bg-slate-50 text-slate-600"><tr>{[['관리번호','w-[11%]'],['유형','w-[23%]'],['수신자','w-[25%]'],['상태','w-[13%]'],['등록일시','w-[18%]'],['관리','w-[10%]']].map(([label,width])=><th key={label} className={`px-3 py-3 font-semibold ${width}`}>{label}</th>)}</tr></thead>
+            <thead className="bg-slate-50 text-slate-600"><tr>{[['관리번호','w-[11%]'],['유형','w-[23%]'],['수신자','w-[25%]'],['상태','w-[13%]'],['최근 처리','w-[18%]'],['관리','w-[10%]']].map(([label,width])=><th key={label} className={`px-3 py-3 font-semibold ${width}`}>{label}</th>)}</tr></thead>
             <tbody>{(queue?.rows||[]).map(r=><tr key={r.id} className="border-t border-slate-100 hover:bg-slate-50">
               <td className="break-all px-3 py-3">#{r.id}</td><td className="break-words px-3 py-3">{r.eventTitle}</td>
-              <td className="break-all px-3 py-3">{r.recipientMasked}</td><td className="px-3 py-3">{mailStateLabels[r.state]||r.state}</td>
-              <td className="px-3 py-3">{r.createdAt?new Date(r.createdAt).toLocaleString('ko-KR'):'-'}</td>
-              <td className="px-3 py-3">{['queued','retry'].includes(r.state)?<button type="button" disabled={queueBusy} onClick={()=>void cancelQueued(r.id)} className="rounded-lg border border-rose-200 px-2 py-1 font-semibold text-rose-700 disabled:opacity-50">취소</button>:r.retryEligible?<button type="button" disabled={queueBusy} onClick={()=>void retryMail(r.id)} className="rounded-lg border border-slate-300 px-2 py-1 font-semibold disabled:opacity-50">재처리</button>:'-'}</td>
+              <td className="break-all px-3 py-3">{r.recipientMasked}</td><td className="px-3 py-3">{mailStateLabels[r.state]||r.state}<div className="text-[11px] text-slate-500">시도 {r.attemptCount}회</div>{r.errorCode&&<div className="text-[11px] text-rose-700">{mailErrorLabels[r.errorCode]||'상세 확인 필요'}</div>}</td>
+              <td className="px-3 py-3">{r.updatedAt?new Date(r.updatedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}):'-'}</td>
+              <td className="px-3 py-3">{['queued','retry'].includes(r.state)?<button type="button" disabled={queueBusy} onClick={()=>void cancelQueued(r.id)} className="rounded-lg border border-rose-200 px-2 py-1 font-semibold text-rose-700 disabled:opacity-50">취소</button>:['failed','sent'].includes(r.state)?<button type="button" disabled={queueBusy} onClick={()=>void retryMail(r.id)} className="rounded-lg border border-slate-300 px-2 py-1 font-semibold disabled:opacity-50">{r.state==='sent'?'재발송':'재처리'}</button>:'-'}<button type="button" className="rounded border px-2 py-1 mt-1" disabled={opsBusy} onClick={()=>void showDetail(r.id)}>상세</button></td>
             </tr>)}</tbody>
           </table>
           {queue&&!queue.rows?.length&&<p className="p-8 text-center text-xs text-slate-500">검색 조건에 맞는 발송 내역이 없습니다.</p>}
@@ -530,11 +577,20 @@ export default function AdminMailNotificationsPanel({ ctx }) {
           <p className="text-[11px] text-slate-500">검색 결과 {queue?.total??0}건 · {queuePage} / {queue?.totalPages||1}페이지</p>
           <PaginationControls currentPage={queuePage} totalPages={queue?.totalPages||1} disabled={queueBusy||!queue}
             onPageChange={setQueuePage} className="sm:justify-self-center"/>
-          <button type="button" className="justify-self-end rounded-lg border px-3 py-2 text-xs" onClick={()=>{setQueueSearch('');setQueueStatus('all');setQueuePage(1);}}>검색 초기화</button>
+          <button type="button" className="justify-self-end rounded-lg border px-3 py-2 text-xs" onClick={()=>{setQueueSearch('');setQueueStatus('all');setQueueEvent('');setQueueError('');setQueueFrom('');setQueueTo('');setQueuePage(1);}}>검색 초기화</button>
         </div>
       </div>
     </div>}
     {activeTab==='design'&&<div className="space-y-4" role="tabpanel">
+    <div className="rounded-xl border bg-white p-4 space-y-2">
+      <h3 className="font-bold text-sm">발송 관리 정책</h3>
+      <label className="flex items-center gap-3 text-sm">최대 재발송 횟수 <input type="number" min="0" max="2147483647" step="1" className="rounded border p-2 w-28" value={limitDraft} onChange={e=>setLimitDraft(e.target.value)} disabled={opsBusy||!opsPolicy}/></label>
+      <p className="text-xs text-slate-500">원본 이메일 1건 기준 · 현재 {opsPolicy?.resend_limit??'-'}회 · 0회 설정 시 재발송 중지</p>
+      <button type="button" className="rounded border p-2 text-xs" disabled={opsBusy||!opsPolicy} onClick={()=>void saveLimit()}>설정 저장</button>
+      <button type="button" className="rounded border p-2 text-xs" disabled={opsBusy||!opsPolicy} onClick={()=>setLimitDraft(String(opsPolicy.resend_limit))}>취소</button>
+      <p role="status" className="text-xs">{opsMessage}</p>
+    </div>
+
     {snapshot && designDraft && <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-4">
       <div><h3 className="text-sm font-bold text-slate-900">공통 이메일 디자인</h3>
         <p className="mt-1 text-xs text-slate-500">모든 이메일 유형에 공통으로 적용됩니다. 예시 메일은 아래 미리보기에서 확인할 수 있습니다.</p></div>
@@ -674,7 +730,7 @@ export default function AdminMailNotificationsPanel({ ctx }) {
           <h4 className="text-sm font-bold">사용 가능한 변수 ({current.variables.length}개)</h4>
           <p className="text-xs text-slate-500">변수를 선택하면 코드가 복사됩니다. 메일 제목이나 본문에 붙여넣으세요.</p>
           <div className="flex max-h-[170px] flex-wrap gap-1.5 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-3">
-            {current.variables.map((variable) => <button key={variable} type="button" title={`{{${variable}}}`} onClick={() => copyVariable(variable)}
+            {current.variables.map((variable) => <button key={variable} type="button" title={variable==='rentalPurpose'?'본문 전용':`{{${variable}}}`} onClick={() => copyVariable(variable)}
               className="rounded-md border border-orange-200 bg-white px-2 py-1.5 text-left text-xs hover:bg-orange-50">
               <span className="font-semibold">{variableLabels[variable] || variable}</span><span className="ml-1 text-slate-500">{`{{${variable}}}`}</span>
             </button>)}
@@ -703,6 +759,32 @@ export default function AdminMailNotificationsPanel({ ctx }) {
       </div>}
     </div>}
     </div>}
+    {activeTab==='history'&&actionResult&&<div role="status" className="rounded border p-2 text-xs">발송 대기열 등록 완료 · 원본 <button className="underline" type="button" disabled={opsBusy} onClick={()=>void showDetail(actionResult.originalId)}>#{actionResult.originalId}</button> · 등록 메일 <button className="underline" type="button" disabled={opsBusy} onClick={()=>void showDetail(actionResult.resultId)}>#{actionResult.resultId}</button></div>}
+    {detail&&<ModalPortal className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/50 p-4" role="presentation">
+      <div role="dialog" aria-modal="true" aria-label="이메일 상세 및 발송 관리" className="bg-white rounded-xl p-5 w-full max-w-xl max-h-[90vh] overflow-y-auto space-y-3">
+        <h3 className="font-bold text-lg">#{detail.id} 이메일 상세</h3>
+        <p className="text-sm">{mailStateLabels[detail.state]} · {detail.recipientMasked} · 누적 {detail.attemptCount}회</p>
+        {detail.parentId&&<p className="text-xs">직전 원본 <button type="button" className="underline" disabled={opsBusy} onClick={()=>void showDetail(detail.parentId)}>#{detail.parentId}</button>{detail.rootId&&String(detail.rootId)!==String(detail.parentId)&&<> · 최초 원본 <button type="button" className="underline" disabled={opsBusy} onClick={()=>void showDetail(detail.rootId)}>#{detail.rootId}</button></>}</p>}
+        {(detail.children||[]).length>0&&<div className="text-xs">재발송 내역 <ul>{detail.children.map(c=><li key={c.id}><button type="button" disabled={opsBusy} className="underline" onClick={()=>void showDetail(c.id)}>#{c.id}</button> · {mailStateLabels[c.state]||'확인 필요'}</li>)}</ul></div>}
+        <p className="text-xs">전달 확인: {({unconfirmed:'미확인',delivered:'전달',bounced:'반송',blocked:'차단'})[detail.deliveryConfirmation]}</p>
+        {(detail.confirmations||[]).length>0&&<div className="text-xs border rounded p-2"><strong>수동 전달 확인 이력</strong>{detail.confirmations.map((c,i)=><p key={i}>{kst(c.created_at)} · {confirmationLabels[c.action?.replace('delivery_','')]||'확인 필요'} · {c.evidence_recorded?'확인 근거 기록됨':'근거 미수집'}</p>)}</div>}
+        {detail.attempts.length===0&&<p className="text-xs">발송 시도 상세 미수집 · {safeCode(detail.lastErrorCode)}</p>}
+        {detail.attempts.map((a,i)=><div key={i} className="border rounded p-2 text-xs"><p>시도 {i+1} · {kst(a.reserved_at)} · {attemptLabels[a.outcome]||'확인 필요'} · HTTP {a.http_status??'미수집'}</p><p>완료: {kst(a.completed_at)} · {mailErrorLabels[a.safe_error_code]||'상세 확인 필요'} · {safeCode(a.safe_error_code)}</p>{a.retry_after_seconds!=null&&<p>공급자 재시도 대기: {a.retry_after_seconds}초</p>}</div>)}
+        {['sent','uncertain'].includes(detail.state)&&<div className="border rounded p-2 space-y-2"><label className="text-xs">Brevo 확인 결과
+          <select value={confirmation} onChange={e=>setConfirmation(e.target.value)} className="border rounded p-1 ml-2">{[['unconfirmed','미확인'],['delivered','전달'],['bounced','반송'],['blocked','차단']].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
+          <input aria-label="전달 확인 근거" placeholder="공급자 확인 근거" value={confirmationEvidence} maxLength={500} onChange={e=>setConfirmationEvidence(e.target.value)} className="border rounded p-2 w-full text-xs"/>
+          <button type="button" disabled={opsBusy||!confirmationEvidence.trim()} className="border rounded p-1 text-xs" onClick={async()=>{setOpsBusy(true);try{await clerkStagingClient.adminMailOperation(detail.id+'/confirmation','POST',{status:confirmation,reason:confirmationEvidence});setDetail(await clerkStagingClient.adminMailOperation(detail.id+'/detail'));setConfirmationEvidence('');}catch{setQueueMessage('확인 결과를 기록하지 못했습니다.');}finally{setOpsBusy(false);}}}>확인 결과 저장</button>
+        </div>}
+        {detail.state==='sent'&&<p className="text-sm text-amber-700">이미 접수된 메일입니다. 동일한 메일이 다시 도착할 수 있습니다. 남은 재발송 {detail.remaining}회</p>}
+        {!detail.eligible&&<p className="text-xs text-slate-600">현재 재처리 또는 재발송할 수 없습니다. {recoveryLabels[detail.code]||'발송 상태 또는 설정을 확인하세요.'}</p>}
+        {detail.eligible&&<label className="block text-sm">처리 사유 (선택)<textarea className="w-full border rounded p-2" value={reason} maxLength={500} onChange={e=>setReason(e.target.value)}/></label>}
+        <button type="button" disabled={opsBusy} className="text-xs border rounded p-2" onClick={()=>void viewOriginal()}>원본 본문 조회</button>
+        {bodyStep&&<div className="flex gap-2"><input aria-label="원본 본문 조회 인증번호" value={bodyCode} onChange={e=>setBodyCode(e.target.value)} className="border rounded p-2" inputMode="numeric"/><button type="button" disabled={opsBusy} onClick={()=>void verifyOriginal()}>인증</button></div>}
+        {bodyPreview&&<div className="border rounded p-3"><strong>{bodyPreview.subject}</strong>{bodyPreview.body_html?<iframe title="원본 이메일 HTML" sandbox="" referrerPolicy="no-referrer" srcDoc={'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'; navigate-to \'none\'">'+String(bodyPreview.body_html).replace(/<a\b[^>]*>/gi,'<span>').replace(/<\/a\s*>/gi,'</span>')} className="h-[320px] w-full rounded border bg-white"/>:<pre className="whitespace-pre-wrap break-all text-sm">{bodyPreview.body_text}</pre>}</div>}
+        <p role="status" className="text-xs">{queueMessage}</p>
+        <div className="flex justify-end gap-2"><button type="button" className="border rounded p-2" disabled={opsBusy} onClick={()=>{setDetail(null);setBodyPreview(null);setBodyCode('');}}>닫기</button>
+          {detail.eligible&&<button type="button" disabled={opsBusy} className="rounded bg-orange-500 text-white p-2" onClick={()=>void confirmMailAction()}>{detail.state==='sent'?'재발송':'재처리'}</button>}</div>
+      </div></ModalPortal>}
     {activeTab==='preflight'&&mailVerifyStep==='sent'&&<ModalPortal className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/50 p-4" role="presentation">
       <div role="dialog" aria-modal="true" aria-labelledby="mail-review-modal-title" onKeyDown={e=>{if(e.key==='Escape'&&!mailPreflightBusy){setMailVerifyStep('idle');setMailVerifyCode('');}}} className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
         <h3 id="mail-review-modal-title" className="text-lg font-black text-slate-900">최고관리자 본인 확인</h3>

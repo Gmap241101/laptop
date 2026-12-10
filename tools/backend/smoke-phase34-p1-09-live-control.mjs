@@ -54,6 +54,7 @@ const out=readFileSync('server/src/mail/mail-delivery-repository.mjs','utf8');
 check(out.includes('if(requireRuntimeGate)')&&out.includes("payload?.delivery?.enabled!==true"),'claim locks against master OFF');
 check(out.includes("hashtext('phase34-mail-quota-global-v1')"),'global quota serialization');
 const repoPool={async connect(){return {async query(sql){if(sql.includes('SELECT payload FROM app_system_configuration'))return {rows:[{payload:{delivery:{enabled:false}}}]};
+  if(sql.includes('SELECT hold FROM app_mail_p111_policy'))return {rows:[{hold:false}]};
   if(sql.startsWith('SELECT id,event_key'))return {rows:[{id:5,event_key:'signup_submitted'}]};
   return {rows:[],rowCount:1};},release(){}}}};
 check((await createMailDeliveryRepository(repoPool,{requireRuntimeGate:true}).claim({provider:'brevo',dailyLimit:300,monthlyLimit:9300})).state==='master_disabled','master OFF refuses durable claim');

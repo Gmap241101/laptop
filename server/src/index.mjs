@@ -46,6 +46,7 @@ import { createSecureAttachmentService } from './attachments/attachment-service.
 import { createSystemConfigRepository } from './settings/system-config-repository.mjs';
 import { createSystemConfigService } from './settings/system-config-service.mjs';
 import { createMailNotificationSettingsService } from './mail/mail-notification-settings-service.mjs';
+import { createP111Operations } from './mail/mail-p111-operations.mjs';
 import { createMailQueueOperations } from './mail/mail-queue-operations.mjs';
 import { createP109RuntimeControl } from './mail/mail-p109-runtime-control.mjs';
 import { startP109WebDyno } from './mail/mail-p109-dispatcher.mjs';
@@ -98,6 +99,7 @@ const systemConfigRepository = createSystemConfigRepository(pool);
 const systemConfigService = createSystemConfigService({ repository: systemConfigRepository });
 const mailNotificationSettingsService = createMailNotificationSettingsService(pool);
 const mailQueueOperations = createMailQueueOperations(pool);
+const mailP111Operations = createP111Operations(pool);
 const mailPreflightControl = createMailPreflightControl(pool,{environment:config.appEnv});
 const mailRuntimeControl = createP109RuntimeControl(pool);
 const liveMailLoop = startP109WebDyno({pool});
@@ -276,6 +278,7 @@ const server = createServer(
     mailNotificationSettingsService,
     mailRuntimeControl,
     mailQueueOperations,
+    mailP111Operations,
     mailPreflightControl,
     g5OwnerReadOnlyAcceptance,
     g6SandboxReadiness,
